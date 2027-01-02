@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { X, Star, Heart, Bell, BookOpen, ShoppingBag, Check } from "lucide-react";
 import type { Book } from "@/types/bookstore";
 import { useBookstore } from "@/components/providers/BookstoreProvider";
+import { BookCoverImage } from "@/components/ui/BookCoverImage";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { formatVND, formatDate } from "@/lib/utils";
 
@@ -17,12 +18,17 @@ export function BookDetailModal({ book, onClose }: { book: Book; onClose: () => 
     toggleWishlist,
     subscribeRestock,
     addReview,
+    markBookViewed,
   } = useBookstore();
 
   const [tab, setTab] = useState<"preview" | "toc" | "reviews">("preview");
   const [restockEmail, setRestockEmail] = useState(currentUser.email);
   const [rating, setRating] = useState(5);
   const [comment, setComment] = useState("");
+
+  useEffect(() => {
+    markBookViewed(book.id);
+  }, [book.id, markBookViewed]);
 
   const isWished = wishlist.includes(book.id);
   const isSubscribed = restockAlertIds.includes(book.id);
@@ -57,16 +63,15 @@ export function BookDetailModal({ book, onClose }: { book: Book; onClose: () => 
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
 
-        {/* Left Cover Column */}
         <div
           className="flex flex-col items-center justify-between p-8"
           style={{ backgroundColor: book.coverTone }}
         >
           <div className="w-full max-w-[200px] overflow-hidden rounded-xl shadow-lg">
-            <img
+            <BookCoverImage
               src={book.coverUrl}
               alt={book.title}
-              className="aspect-[2/3] w-full object-cover"
+              className="aspect-[2/3] w-full"
             />
           </div>
           <div className="mt-6 w-full space-y-2 text-xs text-[#1D1D1F]/80">
@@ -89,7 +94,6 @@ export function BookDetailModal({ book, onClose }: { book: Book; onClose: () => 
           </div>
         </div>
 
-        {/* Right Content Column */}
         <div className="flex flex-col p-6 sm:p-8">
           <div className="flex flex-wrap items-center gap-2 pr-8">
             <StatusBadge tone="neutral">{book.categoryName}</StatusBadge>
@@ -126,7 +130,6 @@ export function BookDetailModal({ book, onClose }: { book: Book; onClose: () => 
 
           <p className="mt-4 text-sm leading-relaxed text-[#424245]">{book.description}</p>
 
-          {/* Primary Actions */}
           <div className="mt-5 flex flex-wrap gap-2.5">
             {book.stock > 0 ? (
               <button
@@ -171,7 +174,6 @@ export function BookDetailModal({ book, onClose }: { book: Book; onClose: () => 
             </button>
           </div>
 
-          {/* Interactive Tabs: Sample Read / TOC / Reviews */}
           <div className="mt-7 border-b border-[#E5E5EA]">
             <div className="flex gap-6">
               {[

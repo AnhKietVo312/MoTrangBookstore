@@ -1,6 +1,8 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   BarChart3,
   Users,
@@ -12,7 +14,9 @@ import {
   DatabaseBackup,
   Download,
   RefreshCw,
+  ArrowUpRight,
 } from "lucide-react";
+import { BookCoverImage } from "@/components/ui/BookCoverImage";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -23,6 +27,7 @@ import {
   CartesianGrid,
 } from "recharts";
 import { useBookstore } from "@/components/providers/BookstoreProvider";
+import { RoleGate } from "@/components/auth/RoleGate";
 import { REVENUE_CHART_DATA } from "@/data/seed";
 import { ROLE_LABELS } from "@/lib/domain";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -30,6 +35,16 @@ import { csvEscape, formatDateTime, formatVND } from "@/lib/utils";
 import type { UserRole } from "@/types/bookstore";
 
 export default function AdminPage() {
+  return (
+    <RoleGate allowedRoles={["admin"]} currentPath="/admin">
+      <Suspense fallback={<div className="p-10 text-center text-sm text-[#6E6E73]">Đang tải...</div>}>
+        <AdminDashboard />
+      </Suspense>
+    </RoleGate>
+  );
+}
+
+function AdminDashboard() {
   const {
     users,
     books,
@@ -53,7 +68,17 @@ export default function AdminPage() {
     pushToast,
   } = useBookstore();
 
+  const searchParams = useSearchParams();
   const [tab, setTab] = useState<"analytics" | "users" | "promotions" | "finance" | "config">("analytics");
+
+  useEffect(() => {
+    const view = searchParams.get("view");
+    if (view === "users" || view === "promotions" || view === "finance" || view === "config") {
+      setTab(view);
+    } else {
+      setTab("analytics");
+    }
+  }, [searchParams]);
 
   // New User Form
   const [uName, setUName] = useState("");
@@ -100,127 +125,216 @@ export default function AdminPage() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-6 rounded-2xl bg-[#F5F5F7] p-6 sm:flex-row sm:items-center sm:justify-between sm:px-8">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#1D1D1F]">
-            Quản trị hệ thống (Admin)
+            {tab === "analytics"
+              ? "Tổng quan kinh doanh"
+              : tab === "users"
+              ? "Tài khoản & phân quyền"
+              : tab === "promotions"
+              ? "Khuyến mãi & ngân sách"
+              : tab === "finance"
+              ? "Đối soát COD & hoàn tiền"
+              : "Cấu hình cửa hàng"}
           </h1>
           <p className="mt-1 text-sm text-[#6E6E73]">
-            Phân quyền RBAC, báo cáo doanh thu, đối soát COD, khuyến mãi và cấu hình cửa hàng.
+            {tab === "analytics"
+              ? "Theo dõi doanh thu, lợi nhuận, tỷ lệ hủy hoàn và tốc độ luân chuyển tồn kho."
+              : tab === "users"
+              ? "Quản lý tài khoản nhân viên, shipper, khách hàng và nhật ký thao tác."
+              : tab === "promotions"
+              ? "Phát hành mã giảm giá và kiểm soát giới hạn ngân sách khuyến mãi."
+              : tab === "finance"
+              ? "Xác nhận tiền COD thu hộ từ shipper và duyệt yêu cầu hoàn tiền lớn."
+              : "Điều chỉnh thuế VAT, phí vận chuyển, thời hạn đổi trả và sao lưu."}
           </p>
         </div>
-
-        <button
-          type="button"
-          onClick={resetDemoData}
-          className="inline-flex w-fit items-center gap-1.5 rounded-full border border-[#E5E5EA] bg-white px-4 py-2 text-xs font-medium text-[#6E6E73] hover:text-[#1D1D1F]"
-        >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-          Khôi phục dữ liệu mẫu
-        </button>
+        <img
+          src="/images/illus-admin.png"
+          alt="Minh họa báo cáo phân tích và quản trị hiệu sách"
+          className="hidden sm:block h-28 w-auto shrink-0 object-contain drop-shadow-sm"
+        />
       </div>
 
-      {/* Tabs */}
-      <div className="mt-8 flex gap-2 overflow-x-auto border-b border-[#E5E5EA] pb-px">
-        {[
-          { key: "analytics", label: "Báo cáo & Thống kê", icon: BarChart3 },
-          { key: "users", label: "Người dùng & RBAC", icon: Users },
-          { key: "promotions", label: "Khuyến mãi & Ngân sách", icon: Tag },
-          { key: "finance", label: `Đối soát COD & Hoàn tiền (${pendingLargeReturns.length})`, icon: Landmark },
-          { key: "config", label: "Cấu hình hệ thống", icon: Settings },
-        ].map(({ key, label, icon: Icon }) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key as typeof tab)}
-            className={`inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
-              tab === key
-                ? "border-[#1D1D1F] text-[#1D1D1F]"
-                : "border-transparent text-[#6E6E73] hover:text-[#1D1D1F]"
-            }`}
-          >
-            <Icon className="h-4 w-4" aria-hidden="true" />
-            {label}
-          </button>
-        ))}
-      </div>
-
-      <div className="mt-8">
-        {/* Analytics */}
+      {/* Header driven by active top-bar navigation view */}
+      <div className="mt-2">
+        {/* Analytics — Editorial Hierarchy (no identical SaaS boxes) */}
         {tab === "analytics" && (
-          <div className="space-y-6">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="rounded-3xl border border-[#E5E5EA] bg-[#FBFBFD] p-5">
-                <p className="text-xs text-[#6E6E73]">Doanh thu đơn hiện hành</p>
-                <p className="tabular-nums mt-2 text-2xl font-semibold text-[#1D1D1F]">
+          <div className="space-y-10">
+            {/* Single unified hairline KPI bar */}
+            <div className="grid grid-cols-1 divide-y divide-[#E5E5EA] border-y border-[#E5E5EA] sm:grid-cols-2 sm:divide-y-0 sm:divide-x lg:grid-cols-4">
+              <div className="py-5 sm:pr-6">
+                <p className="text-xs font-medium text-[#6E6E73]">Doanh thu đơn hiện hành</p>
+                <p className="tabular-nums mt-2 text-[26px] font-semibold tracking-tight text-[#1D1D1F]">
                   {formatVND(totalRevenue)}
                 </p>
+                <p className="mt-1 text-xs text-[#1F7A4C]">+23,5% so với tháng trước</p>
               </div>
-              <div className="rounded-3xl border border-[#E5E5EA] bg-[#FBFBFD] p-5">
-                <p className="text-xs text-[#6E6E73]">Lợi nhuận tháng 12</p>
-                <p className="tabular-nums mt-2 text-2xl font-semibold text-[#1F7A4C]">
+              <div className="py-5 sm:px-6">
+                <p className="text-xs font-medium text-[#6E6E73]">Lợi nhuận tháng 12</p>
+                <p className="tabular-nums mt-2 text-[26px] font-semibold tracking-tight text-[#1F7A4C]">
                   {formatVND(11840000)}
                 </p>
+                <p className="mt-1 text-xs text-[#6E6E73]">Biên lợi nhuận gộp 41,0%</p>
               </div>
-              <div className="rounded-3xl border border-[#E5E5EA] bg-[#FBFBFD] p-5">
-                <p className="text-xs text-[#6E6E73]">Tỷ lệ hủy / hoàn</p>
-                <p className="tabular-nums mt-2 text-2xl font-semibold text-[#1D1D1F]">
+              <div className="py-5 sm:pr-6 lg:px-6">
+                <p className="text-xs font-medium text-[#6E6E73]">Tỷ lệ hủy / hoàn</p>
+                <p className="tabular-nums mt-2 text-[26px] font-semibold tracking-tight text-[#1D1D1F]">
                   {cancelRate}%
                 </p>
+                <p className="mt-1 text-xs text-[#6E6E73]">Mục tiêu dưới 2,5%</p>
               </div>
-              <div className="rounded-3xl border border-[#E5E5EA] bg-[#FBFBFD] p-5">
-                <p className="text-xs text-[#6E6E73]">Sách tồn kho chậm luân chuyển</p>
-                <p className="tabular-nums mt-2 text-2xl font-semibold text-[#B45309]">
+              <div className="py-5 sm:pl-6">
+                <p className="text-xs font-medium text-[#6E6E73]">Sách chậm luân chuyển</p>
+                <p className="tabular-nums mt-2 text-[26px] font-semibold tracking-tight text-[#B45309]">
                   {slowMovingBooks.length} đầu sách
                 </p>
+                <Link
+                  href="/admin/catalog"
+                  className="mt-1 inline-flex items-center gap-0.5 text-xs font-medium text-[#0066CC] hover:underline"
+                >
+                  Xem danh sách
+                  <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                </Link>
               </div>
             </div>
 
-            <div className="rounded-3xl border border-[#E5E5EA] bg-white p-6">
-              <h2 className="text-base font-semibold text-[#1D1D1F]">Doanh thu & Lợi nhuận 6 tháng gần nhất</h2>
-              <div className="mt-5 h-72 w-full">
+            {/* Clean borderless chart with explicit legend */}
+            <section>
+              <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold tracking-tight text-[#1D1D1F]">
+                    Doanh thu & lợi nhuận 6 tháng gần nhất
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#6E6E73]">
+                    Đơn vị: triệu đồng (T7 – T12)
+                  </p>
+                </div>
+                <div className="flex items-center gap-5 text-xs font-medium text-[#1D1D1F]">
+                  <span className="inline-flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#0066CC]" aria-hidden="true" />
+                    Doanh thu
+                  </span>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#1F7A4C]" aria-hidden="true" />
+                    Lợi nhuận
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-6 h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={REVENUE_CHART_DATA}>
+                  <AreaChart data={REVENUE_CHART_DATA} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                     <defs>
                       <linearGradient id="revGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#0066CC" stopOpacity={0.18} />
+                        <stop offset="5%" stopColor="#0066CC" stopOpacity={0.14} />
                         <stop offset="95%" stopColor="#0066CC" stopOpacity={0} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E5E5EA" />
-                    <XAxis dataKey="month" stroke="#6E6E73" fontSize={12} />
-                    <YAxis stroke="#6E6E73" fontSize={12} tickFormatter={(v) => `${v / 1000000}M`} />
+                    <CartesianGrid vertical={false} stroke="#EFEFF4" />
+                    <XAxis dataKey="month" axisLine={false} tickLine={false} stroke="#6E6E73" fontSize={12} />
+                    <YAxis axisLine={false} tickLine={false} stroke="#6E6E73" fontSize={12} tickFormatter={(v) => `${v / 1000000}M`} />
                     <Tooltip formatter={(val) => formatVND(Number(val))} />
-                    <Area type="monotone" dataKey="revenue" name="Doanh thu" stroke="#0066CC" fill="url(#revGrad)" strokeWidth={2} />
-                    <Area type="monotone" dataKey="profit" name="Lợi nhuận" stroke="#1F7A4C" fill="transparent" strokeWidth={2} />
+                    <Area type="monotone" dataKey="revenue" name="Doanh thu" stroke="#0066CC" fill="url(#revGrad)" strokeWidth={2.25} />
+                    <Area type="monotone" dataKey="profit" name="Lợi nhuận" stroke="#1F7A4C" fill="transparent" strokeWidth={2.25} />
                   </AreaChart>
                 </ResponsiveContainer>
               </div>
-            </div>
+            </section>
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-              <div className="rounded-3xl border border-[#E5E5EA] bg-white p-6">
-                <h3 className="text-sm font-semibold text-[#1D1D1F]">Top sách bán chạy</h3>
-                <ul className="mt-4 space-y-3">
-                  {topBooks.map((b) => (
-                    <li key={b.id} className="flex items-center justify-between text-sm">
-                      <span className="truncate font-medium text-[#1D1D1F]">{b.title}</span>
-                      <span className="tabular-nums text-xs text-[#6E6E73]">Đã bán {b.soldCount}</span>
-                    </li>
-                  ))}
+            {/* Asymmetric 7/5 Editorial Rankings */}
+            <div className="grid grid-cols-1 gap-10 border-t border-[#E5E5EA] pt-8 lg:grid-cols-12">
+              {/* Top Sellers with real covers, rank numbers & velocity bars */}
+              <div className="lg:col-span-7">
+                <div className="mb-5 flex items-baseline justify-between">
+                  <h3 className="text-base font-semibold text-[#1D1D1F]">Top sách bán chạy</h3>
+                  <span className="text-xs text-[#6E6E73]">Xếp theo số lượng đã bán</span>
+                </div>
+                <ul className="divide-y divide-[#F2F2F7]">
+                  {topBooks.map((b, idx) => {
+                    const maxSold = Math.max(1, topBooks[0]?.soldCount ?? 1);
+                    const pct = Math.round((b.soldCount / maxSold) * 100);
+                    return (
+                      <li key={b.id} className="flex items-center gap-4 py-4">
+                        <span
+                          className={`tabular-nums w-7 shrink-0 text-base font-semibold ${
+                            idx === 0 ? "text-[#0066CC]" : "text-[#8E8E93]"
+                          }`}
+                        >
+                          0{idx + 1}
+                        </span>
+                        <BookCoverImage
+                          src={b.coverUrl}
+                          alt={b.title}
+                          className="h-14 w-10 shrink-0 rounded border border-[#E5E5EA] shadow-sm"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <p className="truncate text-sm font-semibold text-[#1D1D1F]">{b.title}</p>
+                            <span className="tabular-nums shrink-0 text-sm font-semibold text-[#1D1D1F]">
+                              {b.soldCount} cuốn
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#6E6E73]">{b.authorName}</p>
+                          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[#F2F2F7]">
+                            <div
+                              className={`h-full rounded-full ${
+                                idx === 0 ? "bg-[#0066CC]" : "bg-[#1D1D1F]/70"
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
 
-              <div className="rounded-3xl border border-[#E5E5EA] bg-white p-6">
-                <h3 className="text-sm font-semibold text-[#1D1D1F]">Tồn kho chậm luân chuyển</h3>
-                <ul className="mt-4 space-y-3">
-                  {slowMovingBooks.map((b) => (
-                    <li key={b.id} className="flex items-center justify-between text-sm">
-                      <span className="truncate font-medium text-[#1D1D1F]">{b.title}</span>
-                      <StatusBadge tone="warning">Tồn {b.stock} · Bán {b.soldCount}</StatusBadge>
-                    </li>
-                  ))}
-                </ul>
+              {/* Slow-moving inventory with sell-through indicator & direct action */}
+              <div className="lg:col-span-5">
+                <div className="rounded-2xl bg-[#FBFBFD] border border-[#E5E5EA] p-6">
+                  <div className="mb-5 flex items-baseline justify-between">
+                    <h3 className="text-base font-semibold text-[#1D1D1F]">Tồn kho chậm luân chuyển</h3>
+                    <span className="text-xs font-medium text-[#B45309]">Cần xử lý</span>
+                  </div>
+                  <ul className="space-y-5">
+                    {slowMovingBooks.map((b) => {
+                      const total = Math.max(1, b.stock + b.soldCount);
+                      const sellThrough = Math.round((b.soldCount / total) * 100);
+                      return (
+                        <li key={b.id} className="flex gap-3.5">
+                          <BookCoverImage
+                            src={b.coverUrl}
+                            alt={b.title}
+                            className="h-16 w-11 shrink-0 rounded border border-[#E5E5EA]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-[#1D1D1F]">{b.title}</p>
+                            <div className="mt-1 flex items-center justify-between text-xs text-[#6E6E73]">
+                              <span>Tồn <strong className="tabular-nums text-[#1D1D1F]">{b.stock}</strong></span>
+                              <span>Tốc độ tiêu thụ <strong className="tabular-nums text-[#B45309]">{sellThrough}%</strong></span>
+                            </div>
+                            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#EFEFF4]">
+                              <div
+                                className="h-full rounded-full bg-[#B45309]"
+                                style={{ width: `${sellThrough}%` }}
+                              />
+                            </div>
+                            <Link
+                              href="/admin/catalog"
+                              className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#0066CC] hover:underline"
+                            >
+                              Điều chỉnh giá / xả tồn
+                              <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                            </Link>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               </div>
             </div>
           </div>

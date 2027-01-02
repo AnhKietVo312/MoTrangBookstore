@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   ClipboardCheck,
   Boxes,
@@ -11,14 +12,28 @@ import {
   AlertTriangle,
   Plus,
   X,
+  Search,
+  Globe,
 } from "lucide-react";
 import { useBookstore } from "@/components/providers/BookstoreProvider";
+import { RoleGate } from "@/components/auth/RoleGate";
+import { BookCoverImage } from "@/components/ui/BookCoverImage";
 import { ORDER_STATUS_LABELS } from "@/lib/domain";
 import { StatusBadge, getOrderTone } from "@/components/ui/StatusBadge";
 import { formatDateTime, formatVND } from "@/lib/utils";
 import type { Order } from "@/types/bookstore";
 
 export default function StaffPage() {
+  return (
+    <RoleGate allowedRoles={["staff"]} currentPath="/staff">
+      <Suspense fallback={<div className="p-10 text-center text-sm text-[#6E6E73]">Đang tải...</div>}>
+        <StaffWorkspace />
+      </Suspense>
+    </RoleGate>
+  );
+}
+
+function StaffWorkspace() {
   const {
     orders,
     books,
@@ -31,14 +46,59 @@ export default function StaffPage() {
     updateOrderStatus,
     assignOrderShipper,
     adjustStock,
+    addBook,
     replyTicket,
     closeTicket,
     moderateReview,
     decideReturn,
     addShiftReport,
+    pushToast,
   } = useBookstore();
 
+  const [extQuery, setExtQuery] = useState("");
+  const [extLoading, setExtLoading] = useState(false);
+  const [extResults, setExtResults] = useState<Array<{
+    externalId: string;
+    isbn: string;
+    title: string;
+    authorName: string;
+    publisherName: string;
+    publishYear: number;
+    pages: number;
+    coverUrl: string;
+    description: string;
+    source: string;
+  }>>([]);
+
+  const handleExternalSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (extQuery.trim().length < 2) return;
+    setExtLoading(true);
+    try {
+      const res = await fetch(`/api/books/external?q=${encodeURIComponent(extQuery.trim())}`);
+      const json = await res.json();
+      setExtResults(Array.isArray(json.data) ? json.data : []);
+      if (!Array.isArray(json.data) || json.data.length === 0) {
+        pushToast("Không tìm thấy sách từ Open Library / Google Books.", "info");
+      }
+    } catch {
+      pushToast("Lỗi kết nối API sách bên ngoài.", "error");
+    } finally {
+      setExtLoading(false);
+    }
+  };
+
+  const searchParams = useSearchParams();
   const [tab, setTab] = useState<"orders" | "inventory" | "dispatch" | "care" | "shift">("orders");
+
+  useEffect(() => {
+    const view = searchParams.get("view");
+    if (view === "inventory" || view === "dispatch" || view === "care" || view === "shift") {
+      setTab(view);
+    } else {
+      setTab("orders");
+    }
+  }, [searchParams]);
   const [slipOrder, setSlipOrder] = useState<Order | null>(null);
   const [stockBookId, setStockBookId] = useState<string>(books[0]?.id ?? "");
   const [stockDelta, setStockDelta] = useState<number>(20);
@@ -76,58 +136,101 @@ export default function StaffPage() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-6 rounded-2xl bg-[#F5F5F7] p-6 sm:flex-row sm:items-center sm:justify-between sm:px-8">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#1D1D1F]">
-            Bàn làm việc Nhân viên
+            {tab === "orders"
+              ? "Xử lý đơn hàng"
+              : tab === "inventory"
+              ? "Kho sách & kiểm kê"
+              : tab === "dispatch"
+              ? "Điều phối giao hàng"
+              : tab === "care"
+              ? "Chăm sóc khách hàng"
+              : "Báo cáo ca làm việc"}
           </h1>
           <p className="mt-1 text-sm text-[#6E6E73]">
-            Xử lý đơn hàng, kiểm kê kho, điều phối shipper, CSKH và báo cáo ca làm việc.
+            {tab === "orders"
+              ? "Xác nhận đơn, kiểm chứng COD, đóng gói và in phiếu giao hàng."
+              : tab === "inventory"
+              ? "Theo dõi tồn kho, cảnh báo sắp hết và nhập đầu sách mới."
+              : tab === "dispatch"
+              ? "Phân công shipper nội bộ hoặc chuyển sang đơn vị vận chuyển."
+              : tab === "care"
+              ? "Phản hồi ticket khách hàng và kiểm duyệt đánh giá."
+              : "Tổng hợp kết quả vận hành và bàn giao cuối ca."}
           </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <StatusBadge tone="warning">
+              {orders.filter((o) => o.status === "pending").length} đơn chờ xác nhận
+            </StatusBadge>
+            <StatusBadge tone={lowStockBooks.length > 0 ? "danger" : "success"}>
+              {lowStockBooks.length} sách sắp hết / hết hàng
+            </StatusBadge>
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          <StatusBadge tone="warning">
-            {orders.filter((o) => o.status === "pending").length} đơn chờ xác nhận
-          </StatusBadge>
-          <StatusBadge tone={lowStockBooks.length > 0 ? "danger" : "success"}>
-            {lowStockBooks.length} sách sắp hết / hết hàng
-          </StatusBadge>
-        </div>
-      </div>
-
-      {/* Tabs */}
-      <div className="mt-8 flex gap-2 overflow-x-auto border-b border-[#E5E5EA] pb-px">
-        {[
-          { key: "orders", label: "Vận hành đơn hàng", icon: ClipboardCheck },
-          { key: "inventory", label: `Kho & Kiểm kê (${lowStockBooks.length})`, icon: Boxes },
-          { key: "dispatch", label: "Điều phối giao hàng", icon: Truck },
-          { key: "care", label: `CSKH & Đánh giá (${flaggedReviews.length})`, icon: MessageSquare },
-          { key: "shift", label: "Báo cáo ca", icon: FileBarChart2 },
-        ].map(({ key, label, icon: Icon }) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key as typeof tab)}
-            className={`inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
-              tab === key
-                ? "border-[#1D1D1F] text-[#1D1D1F]"
-                : "border-transparent text-[#6E6E73] hover:text-[#1D1D1F]"
-            }`}
-          >
-            <Icon className="h-4 w-4" aria-hidden="true" />
-            {label}
-          </button>
-        ))}
+        <img
+          src="/images/illus-staff.png"
+          alt="Minh họa đóng gói sách và phiếu vận hành"
+          className="hidden sm:block h-28 w-auto shrink-0 object-contain drop-shadow-sm"
+        />
       </div>
 
       <div className="mt-8">
         {/* Orders Queue */}
         {tab === "orders" && (
           <div className="space-y-6">
-            <div className="overflow-x-auto rounded-3xl border border-[#E5E5EA] bg-white">
+            {/* Prominent exception alert banner for failed / returning deliveries */}
+            {orders.some((o) => o.status === "delivery_failed" || o.status === "returning") && (
+              <div className="rounded-2xl border border-[#F6C8C5] bg-[#FDECEC] p-5 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#C9342C]">
+                  <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Cảnh báo giao hàng thất bại / đang chuyển hoàn (
+                    {orders.filter((o) => o.status === "delivery_failed" || o.status === "returning").length} đơn)
+                  </span>
+                </div>
+                <div className="divide-y divide-[#F6C8C5]/70">
+                  {orders
+                    .filter((o) => o.status === "delivery_failed" || o.status === "returning")
+                    .map((ex) => (
+                      <div key={ex.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-0 text-xs">
+                        <div>
+                          <p className="font-semibold text-[#1D1D1F]">
+                            {ex.orderCode} — {ex.customerName} ({ex.shipperName ?? ex.carrierName})
+                          </p>
+                          <p className="mt-0.5 text-[#C9342C]">
+                            Lý do shipper báo: <strong>{ex.failReason ?? "Chưa ghi chú lý do"}</strong>
+                          </p>
+                        </div>
+                        <div className="flex gap-2">
+                          {ex.status === "delivery_failed" && (
+                            <button
+                              type="button"
+                              onClick={() => updateOrderStatus(ex.id, "shipping", { failReason: undefined })}
+                              className="rounded-lg bg-[#0066CC] px-3 py-1.5 font-medium text-white hover:bg-[#0055AD]"
+                            >
+                              Hẹn giao lại
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => updateOrderStatus(ex.id, "returned")}
+                            className="rounded-lg bg-[#1D1D1F] px-3 py-1.5 font-medium text-white hover:opacity-90"
+                          >
+                            Xác nhận đã hoàn kho
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto border-y border-[#E5E5EA]">
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-[#E5E5EA] bg-[#FBFBFD] text-xs font-medium text-[#6E6E73]">
+                <thead className="border-b border-[#E5E5EA] text-xs font-medium text-[#6E6E73]">
                   <tr>
                     <th className="px-5 py-3.5">Mã đơn</th>
                     <th className="px-5 py-3.5">Khách hàng</th>
@@ -156,6 +259,11 @@ export default function StaffPage() {
                         <StatusBadge tone={getOrderTone(order.status)}>
                           {ORDER_STATUS_LABELS[order.status]}
                         </StatusBadge>
+                        {order.failReason && (
+                          <p className="mt-1 max-w-[200px] text-[11px] font-medium text-[#C9342C]">
+                            Lý do: {order.failReason}
+                          </p>
+                        )}
                       </td>
                       <td className="px-5 py-4 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -262,9 +370,9 @@ export default function StaffPage() {
                 </div>
               )}
 
-              <div className="overflow-x-auto rounded-3xl border border-[#E5E5EA] bg-white">
+              <div className="overflow-x-auto border-y border-[#E5E5EA]">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-[#E5E5EA] bg-[#FBFBFD] text-xs font-medium text-[#6E6E73]">
+                  <thead className="border-b border-[#E5E5EA] text-xs font-medium text-[#6E6E73]">
                     <tr>
                       <th className="px-5 py-3">Đầu sách</th>
                       <th className="px-5 py-3">ISBN</th>
@@ -349,6 +457,84 @@ export default function StaffPage() {
                   ))}
                 </ul>
               </div>
+
+              <div className="rounded-3xl border border-[#E5E5EA] bg-[#FBFBFD] p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-[#0066CC]" aria-hidden="true" />
+                  <h3 className="text-sm font-semibold text-[#1D1D1F]">
+                    Nhập sách từ Open Library / Google Books
+                  </h3>
+                </div>
+                <form onSubmit={handleExternalSearch} className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6E6E73]" aria-hidden="true" />
+                    <input
+                      value={extQuery}
+                      onChange={(e) => setExtQuery(e.target.value)}
+                      placeholder="Tên sách hoặc ISBN..."
+                      className="w-full rounded-xl border border-[#E5E5EA] bg-white py-2 pl-8 pr-3 text-xs outline-none focus:border-[#0066CC]"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={extLoading}
+                    className="rounded-xl bg-[#0066CC] px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
+                  >
+                    {extLoading ? "Đang tìm..." : "Tìm"}
+                  </button>
+                </form>
+
+                {extResults.length > 0 && (
+                  <ul className="max-h-72 space-y-2 overflow-y-auto pr-1">
+                    {extResults.map((item) => (
+                      <li key={item.externalId} className="flex items-center gap-3 rounded-xl border border-[#E5E5EA] bg-white p-2.5 text-xs">
+                        <BookCoverImage src={item.coverUrl} alt={item.title} className="h-14 w-10 shrink-0 rounded" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-semibold text-[#1D1D1F]">{item.title}</p>
+                          <p className="truncate text-[#6E6E73]">{item.authorName}</p>
+                          <p className="text-[10px] text-[#6E6E73]">{item.source} · {item.publishYear}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            addBook({
+                              isbn: item.isbn,
+                              title: item.title,
+                              subtitle: `Ấn phẩm ${item.publishYear}`,
+                              authorId: "auth-ext",
+                              authorName: item.authorName,
+                              publisherId: "pub-ext",
+                              publisherName: item.publisherName,
+                              categoryId: "cat-1",
+                              categorySlug: "van-hoc",
+                              categoryName: "Văn học",
+                              price: 199000,
+                              costPrice: 120000,
+                              stock: 25,
+                              lowStockThreshold: 8,
+                              coverUrl: item.coverUrl,
+                              coverTone: "#F5F5F7",
+                              pages: item.pages,
+                              publishYear: item.publishYear,
+                              format: "Bìa mềm",
+                              description: item.description,
+                              sampleExcerpt: item.description,
+                              tableOfContents: ["Chương 1: Giới thiệu", "Chương 2: Nội dung chính"],
+                              isFeatured: false,
+                              isFlashSale: false,
+                              isSlowMoving: false,
+                              active: true,
+                            })
+                          }
+                          className="shrink-0 rounded-full bg-[#1D1D1F] px-3 py-1.5 text-[11px] font-medium text-white hover:opacity-90"
+                        >
+                          Nhập kho
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -419,31 +605,49 @@ export default function StaffPage() {
                     ))}
                   </div>
                   {t.status !== "resolved" && (
-                    <div className="flex gap-2">
-                      <input
-                        value={replyText[t.id] ?? ""}
-                        onChange={(e) => setReplyText((p) => ({ ...p, [t.id]: e.target.value }))}
-                        placeholder="Nhập phản hồi..."
-                        className="flex-1 rounded-xl border border-[#E5E5EA] px-3 py-2 text-xs outline-none focus:border-[#0066CC]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!replyText[t.id]?.trim()) return;
-                          replyTicket(t.id, replyText[t.id].trim());
-                          setReplyText((p) => ({ ...p, [t.id]: "" }));
-                        }}
-                        className="rounded-xl bg-[#0066CC] px-3.5 py-2 text-xs font-medium text-white"
-                      >
-                        Trả lời
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => closeTicket(t.id)}
-                        className="rounded-xl border border-[#E5E5EA] px-3 py-2 text-xs"
-                      >
-                        Đóng
-                      </button>
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          "Đã hẹn shipper giao lại trong hôm nay.",
+                          "Shop đã tiếp nhận và chuyển bộ phận kiểm tra.",
+                          "Cảm ơn bạn đã liên hệ Mở Trang!",
+                        ].map((tpl) => (
+                          <button
+                            key={tpl}
+                            type="button"
+                            onClick={() => setReplyText((p) => ({ ...p, [t.id]: tpl }))}
+                            className="rounded-full border border-[#E5E5EA] bg-[#FBFBFD] px-2.5 py-1 text-[11px] text-[#424245] hover:border-[#0066CC] hover:text-[#0066CC]"
+                          >
+                            {tpl}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex gap-2">
+                        <input
+                          value={replyText[t.id] ?? ""}
+                          onChange={(e) => setReplyText((p) => ({ ...p, [t.id]: e.target.value }))}
+                          placeholder="Nhập phản hồi..."
+                          className="flex-1 rounded-xl border border-[#E5E5EA] px-3 py-2 text-xs outline-none focus:border-[#0066CC]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!replyText[t.id]?.trim()) return;
+                            replyTicket(t.id, replyText[t.id].trim());
+                            setReplyText((p) => ({ ...p, [t.id]: "" }));
+                          }}
+                          className="rounded-xl bg-[#0066CC] px-3.5 py-2 text-xs font-medium text-white"
+                        >
+                          Trả lời
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => closeTicket(t.id)}
+                          className="rounded-xl border border-[#E5E5EA] px-3 py-2 text-xs"
+                        >
+                          Đóng
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

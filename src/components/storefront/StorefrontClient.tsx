@@ -1,22 +1,75 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Search, Heart, Star, ShoppingBag, Sparkles, ShieldCheck, Truck, RefreshCw } from "lucide-react";
+import { useSearchParams, useRouter } from "next/navigation";
+import {
+  Search,
+  Heart,
+  Star,
+  ShoppingBag,
+  Sparkles,
+  ShieldCheck,
+  Truck,
+  RefreshCw,
+  Clock,
+} from "lucide-react";
 import { useBookstore } from "@/components/providers/BookstoreProvider";
 import { BookDetailModal } from "@/components/storefront/BookDetailModal";
+import { Book3DShowcase } from "@/components/storefront/Book3DShowcase";
+import { BookCoverImage } from "@/components/ui/BookCoverImage";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { formatVND } from "@/lib/utils";
 import type { Book } from "@/types/bookstore";
 
-export function StorefrontClient() {
-  const { books, categories, banners, promotions, wishlist, toggleWishlist, addToCart, config } =
-    useBookstore();
+function StorefrontInner() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const {
+    books,
+    categories,
+    banners,
+    promotions,
+    wishlist,
+    recentlyViewedIds,
+    isAuthenticated,
+    setCartOpen,
+    setCartStep,
+    toggleWishlist,
+    addToCart,
+    config,
+  } = useBookstore();
 
   const [query, setQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState<string>("all");
   const [sortBy, setSortBy] = useState<"featured" | "bestseller" | "price_asc" | "price_desc">("featured");
   const [selectedBook, setSelectedBook] = useState<Book | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Resume straight into checkout after login/Google OAuth redirect
+  useEffect(() => {
+    if (searchParams.get("openCart") === "checkout" && isAuthenticated) {
+      setCartStep("checkout");
+      setCartOpen(true);
+      router.replace("/");
+    }
+  }, [searchParams, isAuthenticated, setCartOpen, setCartStep, router]);
+
+  // UX: press "/" to quickly jump to search input
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (
+        e.key === "/" &&
+        document.activeElement?.tagName !== "INPUT" &&
+        document.activeElement?.tagName !== "TEXTAREA"
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const activeBanners = banners.filter((b) => b.active);
   const hero = activeBanners[0];
@@ -53,63 +106,107 @@ export function StorefrontClient() {
     () => books.filter((b) => b.rating >= 4.8).slice(0, 4),
     [books]
   );
+  const recentlyViewedBooks = useMemo(
+    () =>
+      recentlyViewedIds
+        .map((id) => books.find((b) => b.id === id))
+        .filter((b): b is Book => Boolean(b))
+        .slice(0, 4),
+    [recentlyViewedIds, books]
+  );
 
   return (
     <div className="bg-white">
-      {/* Apple-inspired Full-Bleed Editorial Hero */}
       {hero && (
-        <section className="relative overflow-hidden bg-[#F5F5F7]">
-          <div className="mx-auto grid min-h-[520px] max-w-7xl grid-cols-1 items-center lg:grid-cols-12">
-            <div className="relative z-10 px-4 py-14 sm:px-6 lg:col-span-6 lg:px-8 lg:py-20">
-              <h1 className="max-w-xl text-4xl font-semibold leading-[1.1] tracking-tight text-[#1D1D1F] sm:text-5xl lg:text-[54px]">
+        <section className="relative overflow-hidden bg-[#111113] text-white">
+          <img
+            src={hero.imageUrl}
+            alt="Không gian thư viện Mở Trang"
+            className="absolute inset-0 h-full w-full object-cover opacity-35"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-r from-[#111113]/92 via-[#111113]/72 to-[#111113]/55"
+          />
+
+          <div className="relative z-10 mx-auto grid min-h-[620px] max-w-7xl grid-cols-1 items-center gap-10 px-4 py-16 sm:px-6 lg:grid-cols-12 lg:px-8 lg:py-20">
+            <div className="lg:col-span-6">
+              <p className="font-serif text-sm italic text-white/75">
+                Hiệu sách trực tuyến tuyển chọn
+              </p>
+              <h1 className="mt-3 max-w-xl text-4xl font-semibold leading-[1.06] tracking-tight text-white sm:text-6xl lg:text-[62px]">
                 {hero.title}
               </h1>
-              <p className="mt-5 max-w-md text-base leading-relaxed text-[#6E6E73]">
+              <p className="mt-6 max-w-md text-base leading-relaxed text-white/75">
                 {hero.subtitle}
               </p>
-              <div className="mt-8 flex flex-wrap items-center gap-3">
+              <div className="mt-9 flex flex-wrap items-center gap-3.5">
                 <a
                   href="#catalog"
-                  className="rounded-full bg-[#1D1D1F] px-6 py-3 text-sm font-medium text-white transition-opacity hover:opacity-90"
+                  className="rounded-full bg-white px-7 py-3.5 text-sm font-medium text-[#1D1D1F] shadow-lg transition-transform hover:scale-[1.02]"
                 >
                   {hero.ctaLabel}
                 </a>
                 <a
                   href="#flash-sale"
-                  className="rounded-full border border-[#D2D2D7] bg-white/80 px-6 py-3 text-sm font-medium text-[#1D1D1F] backdrop-blur-sm transition-colors hover:bg-white"
+                  className="rounded-full border border-white/25 bg-white/10 px-7 py-3.5 text-sm font-medium text-white backdrop-blur-md transition-colors hover:bg-white/20"
                 >
                   Ưu đãi nổi bật
                 </a>
               </div>
 
-              <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[#6E6E73]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Truck className="h-3.5 w-3.5 text-[#1D1D1F]" aria-hidden="true" />
-                  Miễn phí giao từ {formatVND(config.freeShippingThreshold)}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <RefreshCw className="h-3.5 w-3.5 text-[#1D1D1F]" aria-hidden="true" />
-                  Đổi trả trong {config.returnWindowDays} ngày
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#1D1D1F]" aria-hidden="true" />
-                  Sách chính hãng 100%
-                </span>
+              <div className="mt-12 grid max-w-md grid-cols-3 gap-6 border-t border-white/15 pt-6">
+                <div>
+                  <p className="tabular-nums text-xl font-semibold text-white">50.000+</p>
+                  <p className="mt-0.5 text-xs text-white/65">Độc giả tin chọn</p>
+                </div>
+                <div>
+                  <p className="tabular-nums text-xl font-semibold text-white">4.9 / 5</p>
+                  <p className="mt-0.5 text-xs text-white/65">Đánh giá hài lòng</p>
+                </div>
+                <div>
+                  <p className="tabular-nums text-xl font-semibold text-white">2 Giờ</p>
+                  <p className="mt-0.5 text-xs text-white/65">Giao nhanh nội thành</p>
+                </div>
               </div>
             </div>
 
-            <div className="relative h-[320px] w-full sm:h-[420px] lg:col-span-6 lg:h-full">
-              <img
-                src={hero.imageUrl}
-                alt="Bộ sưu tập sách bìa cứng tối giản của Mở Trang"
-                className="h-full w-full object-cover object-center"
-              />
+            <div className="lg:col-span-6">
+              {books[0] && (
+                <Book3DShowcase book={books[0]} onSelect={setSelectedBook} />
+              )}
             </div>
           </div>
         </section>
       )}
 
-      {/* Search & Category Shelf */}
+      {/* Editorial 3-pillar craft band */}
+      <section className="border-b border-[#E5E5EA] bg-[#FBFBFD]">
+        <div className="mx-auto grid max-w-7xl grid-cols-1 divide-y divide-[#E5E5EA] px-4 sm:px-6 md:grid-cols-3 md:divide-x md:divide-y-0 lg:px-8">
+          <div className="py-7 md:pr-8">
+            <Truck className="h-5 w-5 text-[#1D1D1F]" strokeWidth={1.5} aria-hidden="true" />
+            <h2 className="mt-3 text-sm font-semibold text-[#1D1D1F]">Miễn phí vận chuyển</h2>
+            <p className="mt-1 text-xs leading-relaxed text-[#6E6E73]">
+              Áp dụng cho đơn tiêu chuẩn từ {formatVND(config.freeShippingThreshold)}, đóng gói chống sốc hai lớp.
+            </p>
+          </div>
+          <div className="py-7 md:px-8">
+            <RefreshCw className="h-5 w-5 text-[#1D1D1F]" strokeWidth={1.5} aria-hidden="true" />
+            <h2 className="mt-3 text-sm font-semibold text-[#1D1D1F]">Đổi trả trong {config.returnWindowDays} ngày</h2>
+            <p className="mt-1 text-xs leading-relaxed text-[#6E6E73]">
+              Hỗ trợ đổi sách mới hoặc hoàn tiền nhanh chóng khi có lỗi in ấn hay cấn góc vận chuyển.
+            </p>
+          </div>
+          <div className="py-7 md:pl-8">
+            <ShieldCheck className="h-5 w-5 text-[#1D1D1F]" strokeWidth={1.5} aria-hidden="true" />
+            <h2 className="mt-3 text-sm font-semibold text-[#1D1D1F]">Đọc thử trước khi mua</h2>
+            <p className="mt-1 text-xs leading-relaxed text-[#6E6E73]">
+              Xem trích đoạn, mục lục chi tiết và đánh giá thực tế từ cộng đồng độc giả Mở Trang.
+            </p>
+          </div>
+        </div>
+      </section>
+
       <section id="catalog" className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
         <div className="flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
           <div>
@@ -117,7 +214,7 @@ export function StorefrontClient() {
               Tủ sách tuyển chọn
             </h2>
             <p className="mt-1 text-sm text-[#6E6E73]">
-              Tìm kiếm theo tên sách, tác giả hoặc mã ISBN.
+              Nhấn phím <kbd className="rounded border border-[#D2D2D7] bg-[#F5F5F7] px-1.5 py-0.5 text-[11px]">/</kbd> để tìm nhanh theo tên sách, tác giả hoặc mã ISBN.
             </p>
           </div>
 
@@ -128,6 +225,7 @@ export function StorefrontClient() {
                 aria-hidden="true"
               />
               <input
+                ref={searchInputRef}
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -151,7 +249,6 @@ export function StorefrontClient() {
           </div>
         </div>
 
-        {/* Category Pills */}
         <div className="mt-6 flex flex-wrap gap-2">
           <button
             type="button"
@@ -180,7 +277,6 @@ export function StorefrontClient() {
           ))}
         </div>
 
-        {/* Book Grid */}
         {filteredBooks.length === 0 ? (
           <div className="mt-12 rounded-3xl border border-[#E5E5EA] bg-[#FBFBFD] py-16 text-center">
             <p className="text-sm font-medium text-[#1D1D1F]">Không tìm thấy đầu sách phù hợp</p>
@@ -211,13 +307,17 @@ export function StorefrontClient() {
                     <button
                       type="button"
                       onClick={() => setSelectedBook(book)}
-                      className="mx-auto block w-full max-w-[175px] overflow-hidden rounded-lg shadow-md transition-transform duration-300 group-hover:-translate-y-1"
+                      className="perspective-1200 mx-auto block w-full max-w-[172px] py-2 focus:outline-none"
                     >
-                      <img
-                        src={book.coverUrl}
-                        alt={book.title}
-                        className="aspect-[2/3] w-full object-cover"
-                      />
+                      <div className="book-3d-card relative rounded-r-md rounded-l-[2px]">
+                        <div className="book-spine" aria-hidden="true" />
+                        <div className="book-pages-edge" aria-hidden="true" />
+                        <BookCoverImage
+                          src={book.coverUrl}
+                          alt={book.title}
+                          className="aspect-[2/3] w-full rounded-r-md rounded-l-[2px]"
+                        />
+                      </div>
                     </button>
                   </div>
 
@@ -279,6 +379,34 @@ export function StorefrontClient() {
         )}
       </section>
 
+      {/* Recently Viewed Shelf */}
+      {recentlyViewedBooks.length > 0 && (
+        <section className="mx-auto max-w-7xl border-t border-[#E5E5EA] px-4 py-12 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-[#6E6E73]" aria-hidden="true" />
+            <h2 className="text-lg font-semibold tracking-tight text-[#1D1D1F]">
+              Bạn vừa xem gần đây
+            </h2>
+          </div>
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {recentlyViewedBooks.map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setSelectedBook(b)}
+                className="flex items-center gap-3.5 rounded-2xl border border-[#E5E5EA] bg-[#FBFBFD] p-3.5 text-left transition-colors hover:bg-[#F5F5F7]"
+              >
+                <BookCoverImage src={b.coverUrl} alt={b.title} className="h-16 w-11 rounded-md" />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-[#1D1D1F]">{b.title}</p>
+                  <p className="text-xs text-[#6E6E73]">{formatVND(b.price)}</p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Editorial Lifestyle Banner + Flash Sale Vouchers */}
       <section id="flash-sale" className="bg-[#F5F5F7] py-16">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
@@ -338,10 +466,10 @@ export function StorefrontClient() {
                     onClick={() => setSelectedBook(book)}
                     className="flex items-center gap-4 rounded-2xl border border-[#E5E5EA] bg-white p-4 text-left transition-colors hover:border-[#0066CC]"
                   >
-                    <img
+                    <BookCoverImage
                       src={book.coverUrl}
                       alt={book.title}
-                      className="h-20 w-14 shrink-0 rounded-lg object-cover"
+                      className="h-20 w-14 shrink-0 rounded-lg"
                     />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-semibold text-[#1D1D1F]">{book.title}</p>
@@ -381,7 +509,7 @@ export function StorefrontClient() {
               onClick={() => setSelectedBook(b)}
               className="flex items-center gap-3.5 rounded-2xl border border-[#E5E5EA] bg-[#FBFBFD] p-3.5 text-left transition-colors hover:bg-[#F5F5F7]"
             >
-              <img src={b.coverUrl} alt={b.title} className="h-16 w-11 rounded-md object-cover" />
+              <BookCoverImage src={b.coverUrl} alt={b.title} className="h-16 w-11 rounded-md" />
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-[#1D1D1F]">{b.title}</p>
                 <p className="text-xs text-[#6E6E73]">{formatVND(b.price)}</p>
@@ -391,7 +519,6 @@ export function StorefrontClient() {
         </div>
       </section>
 
-      {/* Minimal Editorial Footer */}
       <footer className="border-t border-[#E5E5EA] bg-[#FBFBFD]">
         <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-10 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
           <div>
@@ -401,10 +528,10 @@ export function StorefrontClient() {
             </p>
           </div>
           <div className="flex flex-wrap gap-5 text-xs font-medium text-[#6E6E73]">
+            <Link href="/auth" className="hover:text-[#1D1D1F]">Đăng nhập / Đăng ký</Link>
             <Link href="/account" className="hover:text-[#1D1D1F]">Tài khoản khách hàng</Link>
-            <Link href="/staff" className="hover:text-[#1D1D1F]">Cổng Nhân viên</Link>
-            <Link href="/shipper" className="hover:text-[#1D1D1F]">Ứng dụng Shipper</Link>
-            <Link href="/admin" className="hover:text-[#1D1D1F]">Quản trị Admin</Link>
+            <a href="#catalog" className="hover:text-[#1D1D1F]">Tủ sách</a>
+            <a href="#flash-sale" className="hover:text-[#1D1D1F]">Ưu đãi</a>
           </div>
         </div>
       </footer>
@@ -413,5 +540,13 @@ export function StorefrontClient() {
         <BookDetailModal book={selectedBook} onClose={() => setSelectedBook(null)} />
       )}
     </div>
+  );
+}
+
+export function StorefrontClient() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-white" />}>
+      <StorefrontInner />
+    </Suspense>
   );
 }

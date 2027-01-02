@@ -10,6 +10,7 @@ import {
   requiresAdminRefundApproval,
 } from "@/lib/domain";
 import { csvEscape, sanitizePlainText } from "@/lib/utils";
+import { mergeCartItems, safeRedirectPath } from "@/lib/security";
 import { createOrderSchema } from "@/lib/validators";
 import { SEED_CONFIG, SEED_ORDERS, SEED_PROMOTIONS } from "@/data/seed";
 
@@ -130,5 +131,30 @@ describe("COD, Commission, Membership & Security helpers", () => {
       items: [{ bookId: "bk-1", quantity: 1 }],
     });
     expect(bad.success).toBe(false);
+  });
+});
+
+describe("Auth redirect safety & Guest cart merge", () => {
+  it("allows safe internal redirect paths and blocks open redirects", () => {
+    expect(safeRedirectPath("/?openCart=checkout")).toBe("/?openCart=checkout");
+    expect(safeRedirectPath("/account")).toBe("/account");
+    expect(safeRedirectPath("https://evil.com")).toBe("/");
+    expect(safeRedirectPath("//evil.com/phish")).toBe("/");
+    expect(safeRedirectPath("/\\evil")).toBe("/");
+  });
+
+  it("merges guest cart into user cart preserving quantities and respecting stock cap", () => {
+    const merged = mergeCartItems(
+      [
+        { bookId: "bk-1", quantity: 2 },
+        { bookId: "bk-2", quantity: 1 },
+      ],
+      [{ bookId: "bk-1", quantity: 3 }],
+      { "bk-1": 4, "bk-2": 10 }
+    );
+    expect(merged).toEqual([
+      { bookId: "bk-1", quantity: 4 },
+      { bookId: "bk-2", quantity: 1 },
+    ]);
   });
 });

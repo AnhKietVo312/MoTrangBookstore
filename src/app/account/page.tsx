@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   Package,
   MapPin,
@@ -15,7 +16,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { useBookstore } from "@/components/providers/BookstoreProvider";
+import { RoleGate } from "@/components/auth/RoleGate";
+import { BookCoverImage } from "@/components/ui/BookCoverImage";
 import { MEMBERSHIP_LABELS, ORDER_STATUS_LABELS } from "@/lib/domain";
 import { StatusBadge, getOrderTone } from "@/components/ui/StatusBadge";
 import { formatDateTime, formatVND } from "@/lib/utils";
@@ -40,8 +44,19 @@ function getStepIndex(status: string): number {
 }
 
 export default function AccountPage() {
+  return (
+    <RoleGate allowedRoles={["customer"]} currentPath="/account">
+      <Suspense fallback={<div className="p-10 text-center text-sm text-[#6E6E73]">Đang tải...</div>}>
+        <CustomerAccountContent />
+      </Suspense>
+    </RoleGate>
+  );
+}
+
+function CustomerAccountContent() {
   const {
     currentUser,
+    isAuthenticated,
     orders,
     books,
     addresses,
@@ -58,7 +73,17 @@ export default function AccountPage() {
     pushToast,
   } = useBookstore();
 
+  const searchParams = useSearchParams();
   const [tab, setTab] = useState<"orders" | "addresses" | "wishlist" | "tickets" | "security">("orders");
+
+  useEffect(() => {
+    const view = searchParams.get("view");
+    if (view === "addresses" || view === "wishlist" || view === "tickets" || view === "security") {
+      setTab(view);
+    } else {
+      setTab("orders");
+    }
+  }, [searchParams]);
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [returnOrder, setReturnOrder] = useState<Order | null>(null);
   const [returnReason, setReturnReason] = useState("");
@@ -76,9 +101,14 @@ export default function AccountPage() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
+  const myAddresses = useMemo(
+    () => addresses.filter((a) => a.userId === currentUser.id),
+    [addresses, currentUser.id]
+  );
+
   const myOrders = useMemo(
-    () => orders.filter((o) => o.customerId === currentUser.id || currentUser.role !== "customer"),
-    [orders, currentUser]
+    () => orders.filter((o) => o.customerId === currentUser.id),
+    [orders, currentUser.id]
   );
 
   const wishedBooks = useMemo(
@@ -132,8 +162,8 @@ export default function AccountPage() {
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
-      {/* Header & Membership Banner */}
-      <div className="flex flex-col gap-6 rounded-3xl bg-[#F5F5F7] p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
+      {/* Header & Membership Banner with transparent editorial illustration */}
+      <div className="flex flex-col gap-6 rounded-2xl bg-[#F5F5F7] p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
         <div>
           <div className="flex items-center gap-2">
             <Award className="h-4 w-4 text-[#0066CC]" aria-hidden="true" />
@@ -149,7 +179,13 @@ export default function AccountPage() {
           </p>
         </div>
 
-        <div className="w-full sm:w-72 rounded-2xl bg-white p-4 border border-[#E5E5EA]">
+        <div className="flex flex-col sm:flex-row items-center gap-6">
+          <img
+            src="/images/illus-customer.png"
+            alt="Chồng sách và tách cà phê đọc sách"
+            className="hidden md:block h-28 w-auto object-contain drop-shadow-sm"
+          />
+          <div className="w-full sm:w-64 rounded-xl bg-white p-4 border border-[#E5E5EA]">
           <div className="flex items-center justify-between text-xs">
             <span className="text-[#6E6E73]">Điểm tích lũy</span>
             <span className="tabular-nums font-semibold text-[#1D1D1F]">
@@ -162,43 +198,34 @@ export default function AccountPage() {
           <p className="mt-2 text-[11px] text-[#6E6E73]">
             Chi tiêu tích lũy: <span className="tabular-nums font-medium text-[#1D1D1F]">{formatVND(currentUser.totalSpent)}</span>
           </p>
+          </div>
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="mt-8 flex gap-2 overflow-x-auto border-b border-[#E5E5EA] pb-px">
-        {[
-          { key: "orders", label: "Đơn hàng của tôi", icon: Package },
-          { key: "addresses", label: "Sổ địa chỉ", icon: MapPin },
-          { key: "wishlist", label: `Yêu thích (${wishedBooks.length})`, icon: Heart },
-          { key: "tickets", label: "Hỗ trợ & Ticket", icon: MessageSquare },
-          { key: "security", label: "Mật khẩu & Bảo mật", icon: Shield },
-        ].map(({ key, label, icon: Icon }) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key as typeof tab)}
-            className={`inline-flex shrink-0 items-center gap-2 border-b-2 px-4 py-3 text-sm font-medium transition-colors ${
-              tab === key
-                ? "border-[#1D1D1F] text-[#1D1D1F]"
-                : "border-transparent text-[#6E6E73] hover:text-[#1D1D1F]"
-            }`}
-          >
-            <Icon className="h-4 w-4" aria-hidden="true" />
-            {label}
-          </button>
-        ))}
+      {/* Section Heading controlled from top Header navigation */}
+      <div className="mt-8 border-b border-[#E5E5EA] pb-4">
+        <h2 className="text-xl font-semibold tracking-tight text-[#1D1D1F]">
+          {tab === "orders"
+            ? "Đơn hàng của tôi"
+            : tab === "addresses"
+            ? "Sổ địa chỉ nhận hàng"
+            : tab === "wishlist"
+            ? "Danh sách yêu thích"
+            : tab === "tickets"
+            ? "Hỗ trợ & khiếu nại"
+            : "Mật khẩu & bảo mật"}
+        </h2>
       </div>
 
       {/* Tab Content */}
-      <div className="mt-8">
+      <div className="mt-6">
         {tab === "orders" && (
           <div className="space-y-5">
             {myOrders.map((order) => {
               const stepIdx = getStepIndex(order.status);
               const existingReturn = returns.find((r) => r.orderId === order.id);
               return (
-                <div key={order.id} className="rounded-3xl border border-[#E5E5EA] bg-white p-6">
+                <article key={order.id} className="border-b border-[#E5E5EA] pb-6 last:border-b-0">
                   <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E5E5EA] pb-4">
                     <div>
                       <div className="flex items-center gap-2.5">
@@ -218,16 +245,72 @@ export default function AccountPage() {
                       <p className="tabular-nums text-base font-semibold text-[#1D1D1F]">
                         {formatVND(order.totalAmount)}
                       </p>
-                      <p className="text-xs text-[#6E6E73]">OTP nhận hàng: {order.deliveryOtp}</p>
+                      <p className="text-xs text-[#6E6E73]">
+                        {order.paymentMethod === "cod" ? "Thanh toán khi nhận hàng" : "Chuyển khoản QR"}
+                      </p>
                     </div>
                   </div>
 
+                  {/* Prominent Exception / Return Banner for Customers */}
+                  {(order.status === "delivery_failed" ||
+                    order.status === "returning" ||
+                    order.status === "returned" ||
+                    order.status === "cancelled") && (
+                    <div className="mt-4 rounded-xl border border-[#F6C8C5] bg-[#FDECEC] px-4 py-3 text-xs text-[#C9342C]">
+                      <p className="font-semibold">
+                        {order.status === "delivery_failed"
+                          ? "Chưa thể giao đơn hàng này"
+                          : order.status === "returning"
+                          ? "Đơn hàng đang được chuyển hoàn về kho"
+                          : order.status === "returned"
+                          ? "Đơn hàng đã hoàn về kho thành công"
+                          : "Đơn hàng đã bị hủy"}
+                      </p>
+                      {order.failReason && (
+                        <p className="mt-1">
+                          Lý do từ đơn vị giao hàng: <strong>{order.failReason}</strong>
+                        </p>
+                      )}
+                      <Link
+                        href="/account?view=tickets"
+                        className="mt-1.5 inline-block font-semibold underline"
+                      >
+                        Liên hệ hỗ trợ xử lý ngay
+                      </Link>
+                    </div>
+                  )}
+
                   {/* Real-time Tracking Timeline */}
-                  {order.status !== "cancelled" && (
+                  {order.status !== "cancelled" &&
+                    order.status !== "delivery_failed" &&
+                    order.status !== "returning" &&
+                    order.status !== "returned" && (
                     <div className="my-5 grid grid-cols-5 gap-2">
                       {TRACK_STEPS.map((st, idx) => {
                         const done = idx <= stepIdx;
-                        return (
+                        if (!isAuthenticated) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-20 text-center">
+        <div className="rounded-3xl border border-[#E5E5EA] bg-white p-10 shadow-sm">
+          <Shield className="mx-auto h-10 w-10 text-[#0066CC]" strokeWidth={1.5} aria-hidden="true" />
+          <h1 className="mt-4 text-xl font-semibold text-[#1D1D1F]">
+            Vui lòng đăng nhập
+          </h1>
+          <p className="mt-2 text-sm text-[#6E6E73]">
+            Đăng nhập để xem đơn hàng, quản lý sổ địa chỉ, điểm thành viên và gửi yêu cầu đổi trả.
+          </p>
+          <Link
+            href="/auth?redirect=%2Faccount"
+            className="mt-6 inline-flex rounded-full bg-[#1D1D1F] px-6 py-2.5 text-sm font-medium text-white hover:opacity-90"
+          >
+            Đăng nhập / Đăng ký
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
                           <div key={st.key} className="flex flex-col items-center text-center">
                             <div
                               className={`h-2 w-full rounded-full ${
@@ -250,10 +333,10 @@ export default function AccountPage() {
                   <ul className="divide-y divide-[#F2F2F7]">
                     {order.items.map((item, idx) => (
                       <li key={idx} className="flex items-center gap-3.5 py-2.5">
-                        <img
+                        <BookCoverImage
                           src={item.coverUrl}
                           alt={item.bookTitle}
-                          className="h-12 w-9 rounded border border-[#E5E5EA] object-cover"
+                          className="h-12 w-9 rounded border border-[#E5E5EA]"
                         />
                         <div className="flex-1 min-w-0">
                           <p className="truncate text-sm font-medium text-[#1D1D1F]">
@@ -301,7 +384,7 @@ export default function AccountPage() {
                       </StatusBadge>
                     )}
                   </div>
-                </div>
+                </article>
               );
             })}
           </div>
@@ -310,7 +393,16 @@ export default function AccountPage() {
         {tab === "addresses" && (
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <div className="space-y-3">
-              {addresses.map((addr) => (
+              {myAddresses.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#D2D2D7] bg-[#FBFBFD] p-8 text-center">
+                  <MapPin className="mx-auto h-7 w-7 text-[#8E8E93]" aria-hidden="true" />
+                  <p className="mt-2 text-sm font-medium text-[#1D1D1F]">Chưa có địa chỉ nào</p>
+                  <p className="mt-1 text-xs text-[#6E6E73]">
+                    Thêm địa chỉ ở biểu mẫu bên cạnh để tự động điền khi thanh toán.
+                  </p>
+                </div>
+              ) : (
+                myAddresses.map((addr) => (
                 <div key={addr.id} className="rounded-2xl border border-[#E5E5EA] bg-white p-5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -333,7 +425,8 @@ export default function AccountPage() {
                     {addr.street}, {addr.district}, {addr.city}
                   </p>
                 </div>
-              ))}
+                ))
+              )}
             </div>
 
             <form
@@ -402,7 +495,7 @@ export default function AccountPage() {
             ) : (
               wishedBooks.map((b) => (
                 <div key={b.id} className="flex gap-4 rounded-2xl border border-[#E5E5EA] p-4">
-                  <img src={b.coverUrl} alt={b.title} className="h-24 w-16 rounded-lg object-cover" />
+                  <BookCoverImage src={b.coverUrl} alt={b.title} className="h-24 w-16 rounded-lg" />
                   <div className="flex flex-1 flex-col justify-between">
                     <div>
                       <p className="text-sm font-semibold text-[#1D1D1F]">{b.title}</p>
@@ -603,6 +696,23 @@ export default function AccountPage() {
               Số tiền hoàn dự kiến:{" "}
               <strong className="tabular-nums text-[#1D1D1F]">{formatVND(returnOrder.totalAmount)}</strong>
             </p>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                "Sách bị cấn góc / rách khi vận chuyển",
+                "Giao nhầm tựa sách so với đơn đặt",
+                "Sách bị lỗi in ấn hoặc thiếu trang",
+                "Đổi ý, không còn nhu cầu sử dụng",
+              ].map((tpl) => (
+                <button
+                  key={tpl}
+                  type="button"
+                  onClick={() => setReturnReason(tpl)}
+                  className="rounded-full border border-[#E5E5EA] bg-[#FBFBFD] px-3 py-1 text-[11px] text-[#424245] hover:border-[#0066CC] hover:text-[#0066CC]"
+                >
+                  {tpl}
+                </button>
+              ))}
+            </div>
             <textarea
               required
               rows={3}

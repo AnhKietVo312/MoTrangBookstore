@@ -316,3 +316,15 @@ export interface CartItem {
   bookId: string;
   quantity: number;
 }
+
+export interface AppNotification {
+  id: string;
+  targetRoles: UserRole[];
+  targetUserId?: string;
+  severity: "info" | "warning" | "danger" | "success";
+  title: string;
+  message: string;
+  href: string;
+  read: boolean;
+  createdAt: string;
+}

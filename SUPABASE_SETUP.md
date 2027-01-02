@@ -32,7 +32,9 @@ Tài liệu này hướng dẫn chi tiết cách triển khai cơ sở dữ li�
 
 ---
 
-## Bước 3: Cấu hình Authentication & Tạo 4 Tài khoản RBAC
+## Bước 3: Cấu hình Authentication, Google OAuth & Tạo 4 Tài khoản RBAC
+
+> Để bật nút **Tiếp tục với Google**, xem hướng dẫn chi tiết tại [`GOOGLE_AUTH_SETUP.md`](./GOOGLE_AUTH_SETUP.md).
 
 1. Vào **Authentication → Providers → Email** và bật **Enable Email provider**.
 2. Khuyến nghị bật **Confirm email** khi chạy môi trường Production.

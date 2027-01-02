@@ -27,10 +27,12 @@ import {
   getMembershipTier,
   requiresAdminRefundApproval,
 } from "@/lib/domain";
-import { isSupabaseConfigured } from "@/lib/supabase/client";
+import { mergeCartItems } from "@/lib/security";
+import { getSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import type {
   AccountStatus,
   Address,
+  AppNotification,
   AuditLog,
   Author,
   Banner,
@@ -55,7 +57,22 @@ import type {
   UserRole,
 } from "@/types/bookstore";
 
-const STORAGE_KEY = "mo-trang-bookstore-state-v1";
+const STORAGE_KEY = "mo-trang-bookstore-state-v2";
+const GUEST_CART_KEY = "mo-trang-guest-cart-v1";
+const RECENTLY_VIEWED_KEY = "mo-trang-recently-viewed-v2";
+
+const GUEST_USER: UserProfile = {
+  id: "guest",
+  email: "",
+  fullName: "Khách vãng lai",
+  phone: "",
+  role: "customer",
+  status: "active",
+  membership: "dong",
+  loyaltyPoints: 0,
+  totalSpent: 0,
+  createdAt: new Date().toISOString(),
+};
 
 interface ToastMessage {
   id: string;
@@ -63,8 +80,16 @@ interface ToastMessage {
   text: string;
 }
 
+interface AuthResult {
+  ok: boolean;
+  error?: string;
+  needsEmailConfirm?: boolean;
+}
+
 interface BookstoreContextValue {
   isSupabaseReady: boolean;
+  isAuthenticated: boolean;
+  authLoading: boolean;
   currentUser: UserProfile;
   users: UserProfile[];
   addresses: Address[];
@@ -86,19 +111,31 @@ interface BookstoreContextValue {
   auditLogs: AuditLog[];
   cart: CartItem[];
   wishlist: string[];
+  recentlyViewedIds: string[];
   restockAlertIds: string[];
+  notifications: AppNotification[];
   cartOpen: boolean;
+  cartStep: "cart" | "checkout";
   toasts: ToastMessage[];
   setCartOpen: (open: boolean) => void;
+  setCartStep: (step: "cart" | "checkout") => void;
   pushToast: (text: string, type?: ToastMessage["type"]) => void;
   dismissToast: (id: string) => void;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  // Real Auth APIs
+  signInWithEmail: (email: string, password: string) => Promise<AuthResult>;
+  signUpWithEmail: (fullName: string, email: string, password: string) => Promise<AuthResult>;
+  signInWithGoogle: (redirectAfter?: string) => Promise<AuthResult>;
+  signOut: () => Promise<void>;
   switchRole: (role: UserRole) => void;
-  // Cart & wishlist
+  // Cart, wishlist & UX
   addToCart: (bookId: string, qty?: number) => void;
   updateCartQty: (bookId: string, qty: number) => void;
   removeFromCart: (bookId: string) => void;
   clearCart: () => void;
   toggleWishlist: (bookId: string) => void;
+  markBookViewed: (bookId: string) => void;
   subscribeRestock: (bookId: string, email: string) => void;
   // Orders
   placeOrder: (payload: {
@@ -110,7 +147,7 @@ interface BookstoreContextValue {
     paymentMethod: PaymentMethod;
     voucherCode?: string;
     note?: string;
-  }) => { ok: boolean; order?: Order; error?: string };
+  }) => { ok: boolean; order?: Order; error?: string; requiresAuth?: boolean };
   updateOrderStatus: (orderId: string, status: OrderStatus, extra?: Partial<Order>) => void;
   assignOrderShipper: (orderId: string, shipperId: string | null, carrierName: string) => void;
   submitDeliveryProof: (orderId: string, proof: DeliveryProof, codCollected: boolean) => void;
@@ -121,9 +158,14 @@ interface BookstoreContextValue {
   // COD
   submitCodRemittance: (amount: number, orderCodes: string[], note: string) => void;
   confirmCodRemittance: (remittanceId: string, status: "confirmed" | "disputed") => void;
-  // Inventory & catalog
+  // Inventory & catalog CRUD
   adjustStock: (bookId: string, type: StockMovement["type"], delta: number, note: string) => void;
   addBook: (book: Omit<Book, "id" | "soldCount" | "rating" | "reviewCount" | "slug">) => void;
+  updateBook: (bookId: string, patch: Partial<Book>) => void;
+  deleteBook: (bookId: string) => void;
+  addCategory: (cat: Omit<Category, "id">) => void;
+  updateCategory: (catId: string, patch: Partial<Category>) => void;
+  deleteCategory: (catId: string) => void;
   // Users & RBAC
   createUser: (payload: { fullName: string; email: string; phone: string; role: UserRole; zone?: string }) => void;
   toggleUserStatus: (userId: string) => void;
@@ -152,10 +194,11 @@ function makeId(prefix: string): string {
 }
 
 export function BookstoreProvider({ children }: { children: React.ReactNode }) {
-  const [currentUserId, setCurrentUserId] = useState<string>("usr-customer");
+  const [authUser, setAuthUser] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
   const [users, setUsers] = useState<UserProfile[]>(SEED_USERS);
   const [addresses, setAddresses] = useState<Address[]>(SEED_ADDRESSES);
-  const [categories] = useState<Category[]>(SEED_CATEGORIES);
+  const [categories, setCategories] = useState<Category[]>(SEED_CATEGORIES);
   const [authors] = useState<Author[]>(SEED_AUTHORS);
   const [publishers] = useState<Publisher[]>(SEED_PUBLISHERS);
   const [books, setBooks] = useState<Book[]>(SEED_BOOKS);
@@ -171,21 +214,65 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
   const [shiftReports, setShiftReports] = useState<ShiftReport[]>(SEED_SHIFT_REPORTS);
   const [loginHistory, setLoginHistory] = useState<LoginHistoryItem[]>(SEED_LOGIN_HISTORY);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>(SEED_AUDIT_LOGS);
-  const [cart, setCart] = useState<CartItem[]>([{ bookId: "bk-1", quantity: 1 }]);
-  const [wishlist, setWishlist] = useState<string[]>(["bk-2", "bk-3"]);
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [wishlist, setWishlist] = useState<string[]>([]);
+  const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>([]);
   const [restockAlertIds, setRestockAlertIds] = useState<string[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([
+    {
+      id: "notif-seed-1",
+      targetRoles: ["staff", "admin"],
+      severity: "warning",
+      title: "Tồn kho thấp cần bổ sung",
+      message: "The Design of Everyday Things (9 cuốn) và The Alchemist (7 cuốn) đã chạm ngưỡng cảnh báo.",
+      href: "/staff?view=inventory",
+      read: false,
+      createdAt: new Date().toISOString(),
+    },
+    {
+      id: "notif-seed-2",
+      targetRoles: ["admin"],
+      severity: "danger",
+      title: "Hoàn tiền lớn chờ duyệt",
+      message: "Đơn MT-2026-1035 yêu cầu hoàn 651.900 ₫ (vượt ngưỡng 500.000 ₫).",
+      href: "/admin?view=finance",
+      read: false,
+      createdAt: new Date().toISOString(),
+    },
+  ]);
   const [cartOpen, setCartOpen] = useState(false);
+  const [cartStep, setCartStep] = useState<"cart" | "checkout">("cart");
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [hydrated, setHydrated] = useState(false);
 
-  // Hydrate from localStorage safely
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (text: string, type: ToastMessage["type"] = "success") => {
+      const id = makeId("toast");
+      setToasts((prev) => [...prev.slice(-2), { id, type, text }]);
+      window.setTimeout(() => dismissToast(id), 3600);
+    },
+    [dismissToast]
+  );
+
+  // Hydrate persistent guest cart, recently viewed, and local store state
   useEffect(() => {
     try {
+      const rawGuestCart = window.localStorage.getItem(GUEST_CART_KEY);
+      if (rawGuestCart) {
+        const parsedGuest = JSON.parse(rawGuestCart);
+        if (Array.isArray(parsedGuest)) setCart(parsedGuest);
+      }
+
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed.currentUserId) setCurrentUserId(parsed.currentUserId);
+        if (parsed.authUser && !isSupabaseConfigured) setAuthUser(parsed.authUser);
         if (Array.isArray(parsed.users)) setUsers(parsed.users);
+        if (Array.isArray(parsed.categories)) setCategories(parsed.categories);
         if (Array.isArray(parsed.addresses)) setAddresses(parsed.addresses);
         if (Array.isArray(parsed.books)) setBooks(parsed.books);
         if (Array.isArray(parsed.promotions)) setPromotions(parsed.promotions);
@@ -198,7 +285,6 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
         if (Array.isArray(parsed.stockMovements)) setStockMovements(parsed.stockMovements);
         if (Array.isArray(parsed.shiftReports)) setShiftReports(parsed.shiftReports);
         if (Array.isArray(parsed.auditLogs)) setAuditLogs(parsed.auditLogs);
-        if (Array.isArray(parsed.cart)) setCart(parsed.cart);
         if (Array.isArray(parsed.wishlist)) setWishlist(parsed.wishlist);
         if (Array.isArray(parsed.restockAlertIds)) setRestockAlertIds(parsed.restockAlertIds);
       }
@@ -209,14 +295,48 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Always persist cart to localStorage so guests keep their cart across login / OAuth redirects
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      window.localStorage.setItem(GUEST_CART_KEY, JSON.stringify(cart));
+    } catch {
+      // ignore
+    }
+  }, [hydrated, cart]);
+
+  // Reset & scope "Recently Viewed" strictly per account (guest vs each user id)
+  useEffect(() => {
+    if (!hydrated) return;
+    const activeKey = `${RECENTLY_VIEWED_KEY}:${authUser?.id ?? "guest"}`;
+    try {
+      const raw = window.localStorage.getItem(activeKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setRecentlyViewedIds(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setRecentlyViewedIds([]);
+    }
+  }, [hydrated, authUser?.id]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const activeKey = `${RECENTLY_VIEWED_KEY}:${authUser?.id ?? "guest"}`;
+    try {
+      window.localStorage.setItem(activeKey, JSON.stringify(recentlyViewedIds));
+    } catch {
+      // ignore
+    }
+  }, [hydrated, authUser?.id, recentlyViewedIds]);
+
   useEffect(() => {
     if (!hydrated) return;
     try {
       window.localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
-          currentUserId,
+          authUser: isSupabaseConfigured ? null : authUser,
           users,
+          categories,
           addresses,
           books,
           promotions,
@@ -229,18 +349,18 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
           stockMovements,
           shiftReports,
           auditLogs,
-          cart,
           wishlist,
           restockAlertIds,
         })
       );
     } catch {
-      // Ignore quota errors
+      // ignore
     }
   }, [
     hydrated,
-    currentUserId,
+    authUser,
     users,
+    categories,
     addresses,
     books,
     promotions,
@@ -253,28 +373,157 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
     stockMovements,
     shiftReports,
     auditLogs,
-    cart,
     wishlist,
     restockAlertIds,
   ]);
 
-  const currentUser = useMemo(
-    () => users.find((u) => u.id === currentUserId) ?? users[0],
-    [users, currentUserId]
-  );
+  // Listen to real Supabase Auth session & load profile from public.profiles
+  useEffect(() => {
+    if (!isSupabaseConfigured) {
+      setAuthLoading(false);
+      return;
+    }
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
 
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    const loadProfileFromSession = async (sessionUser: {
+      id: string;
+      email?: string;
+      user_metadata?: Record<string, unknown>;
+    } | null) => {
+      if (!sessionUser) {
+        setAuthUser(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      let profile: UserProfile = {
+        id: sessionUser.id,
+        email: sessionUser.email ?? "",
+        fullName:
+          String(
+            sessionUser.user_metadata?.full_name ??
+              sessionUser.user_metadata?.name ??
+              sessionUser.email?.split("@")[0] ??
+              "Khách hàng"
+          ),
+        phone: String(sessionUser.user_metadata?.phone ?? ""),
+        role: "customer",
+        status: "active",
+        membership: "dong",
+        loyaltyPoints: 0,
+        totalSpent: 0,
+        createdAt: new Date().toISOString(),
+      };
+
+      try {
+        const { data } = await supabase
+          .from("profiles")
+          .select("*")
+          .eq("id", sessionUser.id)
+          .maybeSingle();
+
+        if (data) {
+          profile = {
+            id: data.id,
+            email: data.email ?? profile.email,
+            fullName: data.full_name ?? profile.fullName,
+            phone: data.phone ?? "",
+            role: (data.role as UserRole) ?? "customer",
+            status: (data.status as AccountStatus) ?? "active",
+            membership: data.membership ?? "dong",
+            loyaltyPoints: Number(data.loyalty_points ?? 0),
+            totalSpent: Number(data.total_spent ?? 0),
+            createdAt: data.created_at ?? profile.createdAt,
+          };
+        }
+      } catch {
+        // Fallback to metadata-derived profile if schema isn't migrated yet
+      }
+
+      setAuthUser(profile);
+      setAuthLoading(false);
+
+      // Sync real accounts from Supabase public.profiles so Admin sees every registered user
+      try {
+        const { data: allProfiles } = await supabase
+          .from("profiles")
+          .select("*")
+          .order("created_at", { ascending: false });
+
+        if (Array.isArray(allProfiles) && allProfiles.length > 0) {
+          const mapped: UserProfile[] = allProfiles.map((p) => ({
+            id: p.id,
+            email: p.email ?? "",
+            fullName: p.full_name ?? p.email?.split("@")[0] ?? "Người dùng",
+            phone: p.phone ?? "",
+            role: (p.role as UserRole) ?? "customer",
+            status: (p.status as AccountStatus) ?? "active",
+            membership: p.membership ?? "dong",
+            loyaltyPoints: Number(p.loyalty_points ?? 0),
+            totalSpent: Number(p.total_spent ?? 0),
+            createdAt: p.created_at ?? new Date().toISOString(),
+          }));
+
+          setUsers((prev) => {
+            const byEmail = new Map<string, UserProfile>();
+            for (const u of prev) byEmail.set(u.email.toLowerCase(), u);
+            for (const u of mapped) byEmail.set(u.email.toLowerCase(), u);
+            return Array.from(byEmail.values());
+          });
+        } else {
+          // Ensure current authenticated user is always visible in Users list
+          setUsers((prev) =>
+            prev.some((u) => u.id === profile.id || u.email.toLowerCase() === profile.email.toLowerCase())
+              ? prev
+              : [profile, ...prev]
+          );
+        }
+      } catch {
+        setUsers((prev) =>
+          prev.some((u) => u.id === profile.id || u.email.toLowerCase() === profile.email.toLowerCase())
+            ? prev
+            : [profile, ...prev]
+        );
+      }
+    };
+
+    supabase.auth.getSession().then(({ data }) => {
+      loadProfileFromSession(data.session?.user ?? null);
+    });
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      loadProfileFromSession(session?.user ?? null);
+    });
+
+    return () => {
+      sub.subscription.unsubscribe();
+    };
   }, []);
 
-  const pushToast = useCallback(
-    (text: string, type: ToastMessage["type"] = "success") => {
-      const id = makeId("toast");
-      setToasts((prev) => [...prev.slice(-2), { id, type, text }]);
-      window.setTimeout(() => dismissToast(id), 3400);
+  const currentUser = authUser ?? GUEST_USER;
+  const isAuthenticated = Boolean(authUser);
+
+  const pushNotification = useCallback(
+    (payload: Omit<AppNotification, "id" | "read" | "createdAt">) => {
+      setNotifications((prev) => [
+        { ...payload, id: makeId("ntf"), read: false, createdAt: new Date().toISOString() },
+        ...prev.slice(0, 39),
+      ]);
     },
-    [dismissToast]
+    []
   );
+
+  const markNotificationRead = useCallback((id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
+  }, []);
+
+  const markAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  }, []);
 
   const logAudit = useCallback(
     (action: string, entityType: string, entityId: string, details: string) => {
@@ -295,11 +544,132 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
     [currentUser]
   );
 
+  // Real Supabase Auth methods (with clean Demo fallback when env is empty)
+  const signInWithEmail = useCallback(
+    async (email: string, password: string): Promise<AuthResult> => {
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) {
+          return {
+            ok: false,
+            error:
+              error.message === "Invalid login credentials"
+                ? "Email hoặc mật khẩu chưa đúng."
+                : error.message,
+          };
+        }
+        pushToast("Đăng nhập thành công. Giỏ hàng của bạn đã được giữ nguyên!");
+        return { ok: true };
+      }
+
+      // Demo fallback
+      const existing = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
+      const demoUser: UserProfile = existing ?? {
+        id: makeId("usr"),
+        email,
+        fullName: email.split("@")[0],
+        phone: "0900000000",
+        role: "customer",
+        status: "active",
+        membership: "dong",
+        loyaltyPoints: 0,
+        totalSpent: 0,
+        createdAt: new Date().toISOString(),
+      };
+      setAuthUser(demoUser);
+      pushToast(`Đăng nhập thành công: ${demoUser.fullName}`);
+      return { ok: true };
+    },
+    [users, pushToast]
+  );
+
+  const signUpWithEmail = useCallback(
+    async (fullName: string, email: string, password: string): Promise<AuthResult> => {
+      const supabase = getSupabaseBrowserClient();
+      if (supabase) {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            data: { full_name: fullName },
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/`,
+          },
+        });
+        if (error) {
+          return { ok: false, error: error.message };
+        }
+        if (data.user && !data.session) {
+          return { ok: true, needsEmailConfirm: true };
+        }
+        pushToast("Tạo tài khoản thành công!");
+        return { ok: true };
+      }
+
+      // Demo fallback
+      const newUser: UserProfile = {
+        id: makeId("usr"),
+        email,
+        fullName,
+        phone: "",
+        role: "customer",
+        status: "active",
+        membership: "dong",
+        loyaltyPoints: 0,
+        totalSpent: 0,
+        createdAt: new Date().toISOString(),
+      };
+      setUsers((prev) => [newUser, ...prev]);
+      setAuthUser(newUser);
+      pushToast(`Chào mừng ${fullName} đến với Mở Trang!`);
+      return { ok: true };
+    },
+    [pushToast]
+  );
+
+  const signInWithGoogle = useCallback(async (redirectAfter = "/"): Promise<AuthResult> => {
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      return {
+        ok: false,
+        error:
+          "Vui lòng cấu hình Google Provider trên Supabase Dashboard theo hướng dẫn GOOGLE_AUTH_SETUP.md.",
+      };
+    }
+
+    const callbackUrl = `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectAfter)}`;
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: callbackUrl,
+      },
+    });
+
+    if (error) {
+      return { ok: false, error: error.message };
+    }
+    return { ok: true };
+  }, []);
+
+  const signOut = useCallback(async () => {
+    const supabase = getSupabaseBrowserClient();
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    setAuthUser(null);
+    setRecentlyViewedIds([]);
+    setCartStep("cart");
+    pushToast("Đã đăng xuất an toàn.", "info");
+  }, [pushToast]);
+
   const switchRole = useCallback(
     (role: UserRole) => {
-      const found = users.find((u) => u.role === role && u.status === "active") ?? users.find((u) => u.role === role);
+      const found =
+        users.find((u) => u.role === role && u.status === "active") ??
+        users.find((u) => u.role === role);
       if (!found) return;
-      setCurrentUserId(found.id);
+      setAuthUser(found);
+      setRecentlyViewedIds([]);
       setLoginHistory((prev) => [
         {
           id: makeId("lg"),
@@ -318,6 +688,13 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
     [users, pushToast]
   );
 
+  const markBookViewed = useCallback((bookId: string) => {
+    setRecentlyViewedIds((prev) => {
+      const next = [bookId, ...prev.filter((id) => id !== bookId)];
+      return next.slice(0, 6);
+    });
+  }, []);
+
   const addToCart = useCallback(
     (bookId: string, qty = 1) => {
       const book = books.find((b) => b.id === bookId);
@@ -326,12 +703,8 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       setCart((prev) => {
-        const existing = prev.find((i) => i.bookId === bookId);
-        if (existing) {
-          const nextQty = Math.min(book.stock, existing.quantity + qty);
-          return prev.map((i) => (i.bookId === bookId ? { ...i, quantity: nextQty } : i));
-        }
-        return [...prev, { bookId, quantity: Math.min(book.stock, qty) }];
+        const stockMap = { [book.id]: book.stock };
+        return mergeCartItems([{ bookId, quantity: qty }], prev, stockMap);
       });
       pushToast(`Đã thêm “${book.title}” vào giỏ hàng`);
     },
@@ -393,6 +766,14 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       voucherCode?: string;
       note?: string;
     }) => {
+      // Strictly require authentication before placing an order
+      if (!authUser) {
+        return {
+          ok: false,
+          requiresAuth: true,
+          error: "Vui lòng đăng nhập để hoàn tất đặt hàng.",
+        };
+      }
       if (cart.length === 0) return { ok: false, error: "Giỏ hàng đang trống." };
 
       const items = cart
@@ -415,7 +796,9 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       const promo = payload.voucherCode
         ? promotions.find((p) => p.code.toUpperCase() === payload.voucherCode!.trim().toUpperCase())
         : undefined;
-      const evaluation = payload.voucherCode ? evaluateVoucher(promo, subtotal) : { valid: true, discount: 0 };
+      const evaluation = payload.voucherCode
+        ? evaluateVoucher(promo, subtotal)
+        : { valid: true, discount: 0 };
 
       if (payload.voucherCode && !evaluation.valid) {
         return { ok: false, error: evaluation.reason };
@@ -433,10 +816,10 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       const newOrder: Order = {
         id: makeId("ord"),
         orderCode,
-        customerId: currentUser.id,
+        customerId: authUser.id,
         customerName: payload.customerName,
         customerPhone: payload.customerPhone,
-        customerEmail: payload.customerEmail || currentUser.email,
+        customerEmail: payload.customerEmail || authUser.email,
         shippingAddress: payload.shippingAddress,
         routeZone: payload.shippingAddress.includes("Quận 1")
           ? "Quận 1"
@@ -466,7 +849,6 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
 
       setOrders((prev) => [newOrder, ...prev]);
 
-      // Deduct stock
       setBooks((prev) =>
         prev.map((b) => {
           const ordered = items.find((i) => i.bookId === b.id);
@@ -489,39 +871,84 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      // Loyalty points & membership upgrade
-      setUsers((prev) =>
-        prev.map((u) => {
-          if (u.id !== currentUser.id) return u;
-          const nextSpent = u.totalSpent + totals.totalAmount;
-          return {
-            ...u,
-            totalSpent: nextSpent,
-            loyaltyPoints: u.loyaltyPoints + Math.round(totals.totalAmount / 1000),
-            membership: getMembershipTier(nextSpent),
-          };
-        })
-      );
+      setAuthUser((prev) => {
+        if (!prev) return prev;
+        const nextSpent = prev.totalSpent + totals.totalAmount;
+        return {
+          ...prev,
+          totalSpent: nextSpent,
+          loyaltyPoints: prev.loyaltyPoints + Math.round(totals.totalAmount / 1000),
+          membership: getMembershipTier(nextSpent),
+        };
+      });
 
       clearCart();
+      setCartStep("cart");
       setCartOpen(false);
       pushToast(`Đặt hàng thành công: ${orderCode}`);
       return { ok: true, order: newOrder };
     },
-    [cart, books, promotions, config, currentUser, clearCart, pushToast]
+    [authUser, cart, books, promotions, config, clearCart, pushToast]
   );
 
   const updateOrderStatus = useCallback(
     (orderId: string, status: OrderStatus, extra?: Partial<Order>) => {
+      const target = orders.find((o) => o.id === orderId);
       setOrders((prev) =>
         prev.map((o) =>
           o.id === orderId ? { ...o, ...extra, status, updatedAt: new Date().toISOString() } : o
         )
       );
+
+      if (target) {
+        if (status === "delivery_failed") {
+          const reason = extra?.failReason ?? "Không liên lạc được với khách hàng";
+          pushNotification({
+            targetRoles: ["staff", "admin"],
+            severity: "danger",
+            title: `Giao thất bại: ${target.orderCode}`,
+            message: `Shipper báo lý do: "${reason}". Cần xử lý hẹn giao lại hoặc hoàn hàng.`,
+            href: "/staff",
+          });
+          pushNotification({
+            targetRoles: ["customer"],
+            targetUserId: target.customerId,
+            severity: "warning",
+            title: `Chưa giao được đơn ${target.orderCode}`,
+            message: `Lý do: ${reason}. Mở Trang sẽ liên hệ hẹn giao lại sớm nhất.`,
+            href: "/account",
+          });
+        } else if (status === "returning") {
+          pushNotification({
+            targetRoles: ["staff", "admin"],
+            severity: "danger",
+            title: `Đang chuyển hoàn: ${target.orderCode}`,
+            message: `Đơn đang hoàn về kho (${extra?.failReason ?? target.failReason ?? "Giao thất bại"}). Vui lòng kiểm tra nhập hoàn.`,
+            href: "/staff",
+          });
+          pushNotification({
+            targetRoles: ["customer"],
+            targetUserId: target.customerId,
+            severity: "danger",
+            title: `Đơn ${target.orderCode} đang hoàn về kho`,
+            message: "Nhấn vào đây để xem chi tiết lý do hoặc liên hệ hỗ trợ.",
+            href: "/account",
+          });
+        } else if (status === "returned") {
+          pushNotification({
+            targetRoles: ["admin"],
+            severity: "warning",
+            title: `Đã nhận hoàn về kho: ${target.orderCode}`,
+            message: "Nhân viên đã xác nhận nhận lại gói hàng hoàn.",
+            href: "/admin?view=finance",
+          });
+        }
+      }
+
       logAudit(`Cập nhật trạng thái đơn → ${status}`, "order", orderId, extra?.failReason ?? "Cập nhật vận hành");
       pushToast("Đã cập nhật trạng thái đơn hàng");
     },
-    [logAudit, pushToast]
+    [orders, logAudit, pushNotification, pushToast]
   );
 
   const assignOrderShipper = useCallback(
@@ -572,15 +999,13 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
 
   const reorder = useCallback(
     (order: Order) => {
-      setCart((prev) => {
-        const next = [...prev];
-        for (const item of order.items) {
-          const existing = next.find((x) => x.bookId === item.bookId);
-          if (existing) existing.quantity += item.quantity;
-          else next.push({ bookId: item.bookId, quantity: item.quantity });
-        }
-        return next;
-      });
+      setCart((prev) =>
+        mergeCartItems(
+          order.items.map((i) => ({ bookId: i.bookId, quantity: i.quantity })),
+          prev
+        )
+      );
+      setCartStep("cart");
       setCartOpen(true);
       pushToast(`Đã thêm lại sản phẩm từ đơn ${order.orderCode}`);
     },
@@ -607,13 +1032,20 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
         },
         ...prev,
       ]);
+      pushNotification({
+        targetRoles: needsAdmin ? ["admin", "staff"] : ["staff"],
+        severity: needsAdmin ? "danger" : "warning",
+        title: needsAdmin ? `Hoàn tiền lớn: ${order.orderCode}` : `Yêu cầu đổi trả: ${order.orderCode}`,
+        message: `${order.customerName}: "${reason}" (${new Intl.NumberFormat("vi-VN").format(refundAmount)} ₫).`,
+        href: needsAdmin ? "/admin?view=finance" : "/staff",
+      });
       pushToast(
         needsAdmin
           ? "Yêu cầu hoàn tiền lớn đã gửi — chờ Quản lý (Admin) duyệt."
           : "Đã gửi yêu cầu đổi trả thành công."
       );
     },
-    [orders, config.adminRefundApprovalThreshold, currentUser.id, pushToast]
+    [orders, config.adminRefundApprovalThreshold, currentUser.id, pushNotification, pushToast]
   );
 
   const decideReturn = useCallback(
@@ -651,9 +1083,7 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
     (remittanceId: string, status: "confirmed" | "disputed") => {
       setCodRemittances((prev) =>
         prev.map((c) =>
-          c.id === remittanceId
-            ? { ...c, status, confirmedAt: new Date().toISOString() }
-            : c
+          c.id === remittanceId ? { ...c, status, confirmedAt: new Date().toISOString() } : c
         )
       );
       logAudit(`Đối soát COD → ${status}`, "cod_remittance", remittanceId, "Kế toán/Admin xác nhận");
@@ -699,12 +1129,55 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
         .normalize("NFD")
         .replace(/[\u0300-\u036f]/g, "")
         .replace(/[^a-z0-9]+/g, "-");
-      setBooks((prev) => [
-        { ...book, id, slug, soldCount: 0, rating: 5.0, reviewCount: 0 },
-        ...prev,
-      ]);
+      setBooks((prev) => [{ ...book, id, slug, soldCount: 0, rating: 5.0, reviewCount: 0 }, ...prev]);
       logAudit("Thêm đầu sách mới", "book", id, book.title);
-      pushToast(`Đã thêm sách “${book.title}”`);
+      pushToast(`Đã thêm sách “${book.title}” vào cửa hàng`);
+    },
+    [logAudit, pushToast]
+  );
+
+  const updateBook = useCallback(
+    (bookId: string, patch: Partial<Book>) => {
+      setBooks((prev) => prev.map((b) => (b.id === bookId ? { ...b, ...patch } : b)));
+      logAudit("Cập nhật thông tin sách", "book", bookId, patch.title ?? "Cập nhật sách");
+      pushToast("Đã cập nhật thông tin sách");
+    },
+    [logAudit, pushToast]
+  );
+
+  const deleteBook = useCallback(
+    (bookId: string) => {
+      setBooks((prev) => prev.filter((b) => b.id !== bookId));
+      logAudit("Xóa đầu sách", "book", bookId, "Xóa khỏi danh mục");
+      pushToast("Đã xóa đầu sách", "info");
+    },
+    [logAudit, pushToast]
+  );
+
+  const addCategory = useCallback(
+    (cat: Omit<Category, "id">) => {
+      const id = makeId("cat");
+      setCategories((prev) => [...prev, { ...cat, id }]);
+      logAudit("Thêm danh mục mới", "category", id, cat.name);
+      pushToast(`Đã thêm danh mục “${cat.name}”`);
+    },
+    [logAudit, pushToast]
+  );
+
+  const updateCategory = useCallback(
+    (catId: string, patch: Partial<Category>) => {
+      setCategories((prev) => prev.map((c) => (c.id === catId ? { ...c, ...patch } : c)));
+      logAudit("Cập nhật danh mục", "category", catId, patch.name ?? "Cập nhật");
+      pushToast("Đã cập nhật danh mục");
+    },
+    [logAudit, pushToast]
+  );
+
+  const deleteCategory = useCallback(
+    (catId: string) => {
+      setCategories((prev) => prev.filter((c) => c.id !== catId));
+      logAudit("Xóa danh mục", "category", catId, "Xóa danh mục");
+      pushToast("Đã xóa danh mục", "info");
     },
     [logAudit, pushToast]
   );
@@ -808,7 +1281,7 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
           id: makeId("rev"),
           bookId,
           bookTitle: book.title,
-          userName: currentUser.fullName,
+          userName: authUser ? authUser.fullName : "Độc giả",
           rating,
           comment,
           isFlagged: false,
@@ -819,7 +1292,7 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       ]);
       pushToast("Cảm ơn bạn đã gửi đánh giá");
     },
-    [books, currentUser.fullName, pushToast]
+    [books, authUser, pushToast]
   );
 
   const moderateReview = useCallback(
@@ -947,14 +1420,15 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
     setStockMovements(SEED_STOCK_MOVEMENTS);
     setShiftReports(SEED_SHIFT_REPORTS);
     setAuditLogs(SEED_AUDIT_LOGS);
-    setCart([{ bookId: "bk-1", quantity: 1 }]);
-    setWishlist(["bk-2", "bk-3"]);
+    setWishlist([]);
     pushToast("Đã khôi phục dữ liệu mẫu ban đầu", "info");
   }, [pushToast]);
 
   const value = useMemo<BookstoreContextValue>(
     () => ({
       isSupabaseReady: isSupabaseConfigured,
+      isAuthenticated,
+      authLoading,
       currentUser,
       users,
       addresses,
@@ -976,18 +1450,29 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       auditLogs,
       cart,
       wishlist,
+      recentlyViewedIds,
       restockAlertIds,
+      notifications,
       cartOpen,
+      cartStep,
       toasts,
       setCartOpen,
+      setCartStep,
       pushToast,
       dismissToast,
+      markNotificationRead,
+      markAllNotificationsRead,
+      signInWithEmail,
+      signUpWithEmail,
+      signInWithGoogle,
+      signOut,
       switchRole,
       addToCart,
       updateCartQty,
       removeFromCart,
       clearCart,
       toggleWishlist,
+      markBookViewed,
       subscribeRestock,
       placeOrder,
       updateOrderStatus,
@@ -1000,6 +1485,11 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       confirmCodRemittance,
       adjustStock,
       addBook,
+      updateBook,
+      deleteBook,
+      addCategory,
+      updateCategory,
+      deleteCategory,
       createUser,
       toggleUserStatus,
       changeUserRole,
@@ -1018,6 +1508,8 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       resetDemoData,
     }),
     [
+      isAuthenticated,
+      authLoading,
       currentUser,
       users,
       addresses,
@@ -1039,18 +1531,29 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       auditLogs,
       cart,
       wishlist,
+      recentlyViewedIds,
       restockAlertIds,
+      notifications,
       cartOpen,
+      cartStep,
       toasts,
       setCartOpen,
+      setCartStep,
       pushToast,
       dismissToast,
+      markNotificationRead,
+      markAllNotificationsRead,
+      signInWithEmail,
+      signUpWithEmail,
+      signInWithGoogle,
+      signOut,
       switchRole,
       addToCart,
       updateCartQty,
       removeFromCart,
       clearCart,
       toggleWishlist,
+      markBookViewed,
       subscribeRestock,
       placeOrder,
       updateOrderStatus,
@@ -1063,6 +1566,11 @@ export function BookstoreProvider({ children }: { children: React.ReactNode }) {
       confirmCodRemittance,
       adjustStock,
       addBook,
+      updateBook,
+      deleteBook,
+      addCategory,
+      updateCategory,
+      deleteCategory,
       createUser,
       toggleUserStatus,
       changeUserRole,
